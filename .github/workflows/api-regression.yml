@@ -1,7 +1,14 @@
 name: API Regression (Newman)
 
 on:
+  schedule:
+    - cron: '0 5 * * 1' # Mondays, 05:00 UTC
   workflow_dispatch:
+    inputs:
+      force_run:
+        description: Run the regression even if there are no Jira issues
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
 
@@ -9,7 +16,118 @@ permissions:
   contents: read
 
 jobs:
+  check-jira:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      count: ${{ steps.jira.outputs.count }}
+      keys: ${{ steps.jira.outputs.keys }}
+    steps:
+      - name: Find Jira issues ready for QA
+        id: jira
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JQL: labels = api-testing AND status = "Ready for QA"
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_RUN: ${{ inputs.force_run || false }}
+        run: |
+          summary() { printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"; }
+          summary "## Jira" ""
+
+          # Jira response bodies and curl messages are never printed: they may reveal the host or account
+          fail() {
+            echo "::error::$1"
+            summary "Перевірка Jira не вдалася: $1"
+            exit 1
+          }
+
+          if [ -z "$JIRA_BASE_URL" ] || [ -z "$JIRA_EMAIL" ] || [ -z "$JIRA_API_TOKEN" ]; then
+            # Pull requests from forks and Dependabot have no access to secrets
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              echo "::warning::Jira secrets are not available, the check is skipped"
+              summary "Перевірку Jira пропущено: секрети недоступні в цьому pull request."
+              printf 'count=0\nkeys=\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            fail "Jira secrets are not set"
+          fi
+
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          # Credentials go through stdin, so they do not appear in the process list
+          jira() {
+            code=$(jq -nr '"user = " + ("\(env.JIRA_EMAIL):\(env.JIRA_API_TOKEN)" | tojson)' |
+              curl -s --config - --max-time 20 --retry 2 \
+                "${JIRA_BASE_URL%/}/rest/api/3/$1" "${@:2}" \
+                -H 'Accept: application/json' -H 'Content-Type: application/json' \
+                -D "$tmp/headers" -o "$tmp/response.json" -w '%{http_code}' 2>/dev/null) ||
+              fail "Jira is unreachable"
+            [ "$code" = "200" ] || fail "Jira returned HTTP $code for $1"
+            if grep -qiE '^x-seraph-loginreason:.*(AUTHENTICATED_FAILED|AUTHENTICATION_DENIED)' "$tmp/headers"; then
+              fail "Jira rejected the credentials"
+            fi
+          }
+
+          search() {
+            local token="" next
+            : > "$tmp/keys"
+            while :; do
+              jq -n --arg jql "$JQL" --arg token "$token" \
+                '{jql: $jql, fields: ["key"], maxResults: 100}
+                 + (if $token == "" then {} else {nextPageToken: $token} end)' > "$tmp/body.json"
+              jira search/jql -X POST --data-binary @"$tmp/body.json"
+              jq -e '.issues | type == "array"' "$tmp/response.json" > /dev/null 2>&1 ||
+                fail "Unexpected Jira response"
+              jq -r '.issues[].key' "$tmp/response.json" >> "$tmp/keys"
+              next=$(jq -r '.nextPageToken // ""' "$tmp/response.json")
+              [ -n "$next" ] || break
+              [ "$next" != "$token" ] || fail "Jira pagination is stuck"
+              token=$next
+            done
+          }
+
+          # Search answers anonymous requests with 200 and no issues, while /myself requires a login
+          jira myself
+
+          # An empty result is confirmed twice: it would silently skip the regression
+          for attempt in 1 2 3; do
+            search
+            [ ! -s "$tmp/keys" ] || break
+            echo "Attempt $attempt: no issues"
+            [ "$attempt" = 3 ] || sleep 20
+          done
+
+          if grep -qvE '^[A-Z][A-Z0-9_]*-[0-9]+$' "$tmp/keys"; then
+            fail "Unexpected issue key format"
+          fi
+
+          count=$(grep -c . "$tmp/keys" || true)
+          keys=$(paste -sd ' ' "$tmp/keys")
+          printf 'count=%s\nkeys=%s\n' "$count" "$keys" >> "$GITHUB_OUTPUT"
+          echo "Issues found: $count"
+
+          if [ "$count" -gt 0 ]; then
+            summary "Знайдено тікетів: $count" "" "Ключі: ${keys// /, }"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            summary "Тікетів немає, але регресію запущено: подія pull_request."
+          elif [ "$FORCE_RUN" = "true" ]; then
+            summary "Тікетів немає, але регресію запущено: force_run."
+          else
+            summary "регресію пропущено: немає тікетів"
+          fi
+
   newman:
+    needs: check-jira
+    # Pull requests and force_run do not depend on the Jira result
+    if: >-
+      !cancelled() && (
+        github.event_name == 'pull_request' ||
+        inputs.force_run == true ||
+        (needs.check-jira.result == 'success' && needs.check-jira.outputs.count > 0)
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
