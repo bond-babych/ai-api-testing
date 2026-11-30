@@ -1,0 +1,44 @@
+# ai-api-testing
+
+Postman-колекція (формат v2.1) з CRUD-сценарієм для [Swagger Petstore](https://petstore3.swagger.io/).
+
+## Сценарій
+
+| # | Запит | Метод і шлях | Очікуваний результат |
+|---|-------|--------------|----------------------|
+| 1 | Create pet | `POST /pet` | 200, статус `available` |
+| 2 | Get pet | `GET /pet/{petId}` | 200, дані збігаються зі створеними |
+| 3 | Update pet | `PUT /pet` | 200, нове ім'я, статус `sold` |
+| 4 | Get updated pet | `GET /pet/{petId}` | 200, нове ім'я, статус `sold` |
+| 5 | Delete pet | `DELETE /pet/{petId}` | 200, `Pet deleted` |
+| 6 | Verify deletion | `GET /pet/{petId}` | 404, `Pet not found` |
+
+Кожен запит перевіряє статус-код, час відповіді (< 3000 мс) і тіло відповіді.
+Запити залежать один від одного, тому їх слід запускати по порядку.
+
+## Змінні колекції
+
+| Змінна | Призначення |
+|--------|-------------|
+| `baseUrl` | Адреса API, типово `https://petstore3.swagger.io/api/v3` |
+| `petId` | Унікальний id, генерується в pre-request скрипті запиту 1 |
+| `petName` | Початкове ім'я, генерується там само |
+| `updatedPetName` | Нове ім'я для оновлення, генерується там само |
+
+## Запуск
+
+Потрібен Node.js (`brew install node`).
+
+```bash
+npx newman run collections/petstore-crud.postman_collection.json
+```
+
+З іншою адресою API:
+
+```bash
+npx newman run collections/petstore-crud.postman_collection.json \
+  --env-var "baseUrl=https://example.com/api/v3"
+```
+
+Petstore — публічний демо-сервер, тому поодинокі падіння через його недоступність
+або повільні відповіді можливі.
