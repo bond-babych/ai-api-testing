@@ -12,6 +12,8 @@ jobs:
   newman:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      pages-upload: ${{ steps.pages.outcome }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -23,10 +25,13 @@ jobs:
 
       - name: Run Postman collection
         run: |
-          npx --yes newman@6.2.3 run collections/petstore-crud.postman_collection.json \
-            --reporters cli,junit,json \
+          npx --yes -p newman@6.2.3 -p newman-reporter-htmlextra@1.23.1 \
+            newman run collections/petstore-crud.postman_collection.json \
+            --reporters cli,junit,json,htmlextra \
             --reporter-junit-export results/junit.xml \
-            --reporter-json-export results/newman.json
+            --reporter-json-export results/newman.json \
+            --reporter-htmlextra-export public/index.html \
+            --reporter-htmlextra-title "Petstore API Regression"
 
       - name: Write job summary
         if: always()
@@ -45,6 +50,8 @@ jobs:
             else
               echo "Newman report was not generated. See the run log."
             fi
+            echo
+            echo "[HTML report (latest run on main)](https://bond-babych.github.io/ai-api-testing/)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload results
@@ -53,3 +60,31 @@ jobs:
         with:
           name: newman-results
           path: results/
+
+      # Runs on pull requests too, so the HTML report can be downloaded; only main is deployed
+      - name: Upload Pages artifact
+        id: pages
+        if: always() && hashFiles('public/index.html') != ''
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: public/
+
+  deploy:
+    needs: newman
+    # Publish even when tests failed, but only from main and only if a report exists
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.newman.outputs.pages-upload == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

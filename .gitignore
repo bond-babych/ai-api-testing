@@ -2,3 +2,4 @@ node_modules
 newman/
 reports/
 results/
+public/

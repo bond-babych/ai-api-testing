@@ -2,6 +2,8 @@
 
 Postman-колекція (формат v2.1) з CRUD-сценарієм для [Swagger Petstore](https://petstore3.swagger.io/).
 
+HTML-звіт останнього прогону з `main`: https://bond-babych.github.io/ai-api-testing/
+
 ## Сценарій
 
 | # | Запит | Метод і шлях | Очікуваний результат |
