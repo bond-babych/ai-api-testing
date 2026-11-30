@@ -57,38 +57,47 @@ jobs:
 
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
-          token=""
-          : > "$tmp/keys"
-
-          while :; do
-            jq -n --arg jql "$JQL" --arg token "$token" \
-              '{jql: $jql, fields: ["key"], maxResults: 100}
-               + (if $token == "" then {} else {nextPageToken: $token} end)' > "$tmp/body.json"
-
-            # Credentials go through stdin, so they do not appear in the process list
+          # Credentials go through stdin, so they do not appear in the process list
+          jira() {
             code=$(jq -nr '"user = " + ("\(env.JIRA_EMAIL):\(env.JIRA_API_TOKEN)" | tojson)' |
-              curl -s --config - --max-time 30 --retry 2 \
-                -X POST "${JIRA_BASE_URL%/}/rest/api/3/search/jql" \
+              curl -s --config - --max-time 20 --retry 2 \
+                "${JIRA_BASE_URL%/}/rest/api/3/$1" "${@:2}" \
                 -H 'Accept: application/json' -H 'Content-Type: application/json' \
-                --data-binary @"$tmp/body.json" \
                 -D "$tmp/headers" -o "$tmp/response.json" -w '%{http_code}' 2>/dev/null) ||
               fail "Jira is unreachable"
-
-            [ "$code" = "200" ] || fail "Jira returned HTTP $code"
-
-            # Jira may answer 200 with no issues as an anonymous user when the token is invalid
+            [ "$code" = "200" ] || fail "Jira returned HTTP $code for $1"
             if grep -qiE '^x-seraph-loginreason:.*(AUTHENTICATED_FAILED|AUTHENTICATION_DENIED)' "$tmp/headers"; then
               fail "Jira rejected the credentials"
             fi
+          }
 
-            jq -e '.issues | type == "array"' "$tmp/response.json" > /dev/null 2>&1 ||
-              fail "Unexpected Jira response"
-            jq -r '.issues[].key' "$tmp/response.json" >> "$tmp/keys"
+          search() {
+            local token="" next
+            : > "$tmp/keys"
+            while :; do
+              jq -n --arg jql "$JQL" --arg token "$token" \
+                '{jql: $jql, fields: ["key"], maxResults: 100}
+                 + (if $token == "" then {} else {nextPageToken: $token} end)' > "$tmp/body.json"
+              jira search/jql -X POST --data-binary @"$tmp/body.json"
+              jq -e '.issues | type == "array"' "$tmp/response.json" > /dev/null 2>&1 ||
+                fail "Unexpected Jira response"
+              jq -r '.issues[].key' "$tmp/response.json" >> "$tmp/keys"
+              next=$(jq -r '.nextPageToken // ""' "$tmp/response.json")
+              [ -n "$next" ] || break
+              [ "$next" != "$token" ] || fail "Jira pagination is stuck"
+              token=$next
+            done
+          }
 
-            next=$(jq -r '.nextPageToken // ""' "$tmp/response.json")
-            [ -n "$next" ] || break
-            [ "$next" != "$token" ] || fail "Jira pagination is stuck"
-            token=$next
+          # Search answers anonymous requests with 200 and no issues, while /myself requires a login
+          jira myself
+
+          # An empty result is confirmed twice: it would silently skip the regression
+          for attempt in 1 2 3; do
+            search
+            [ ! -s "$tmp/keys" ] || break
+            echo "Attempt $attempt: no issues"
+            [ "$attempt" = 3 ] || sleep 20
           done
 
           if grep -qvE '^[A-Z][A-Z0-9_]*-[0-9]+$' "$tmp/keys"; then

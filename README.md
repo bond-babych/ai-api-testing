@@ -29,6 +29,7 @@ Workflow `API Regression (Newman)` запускається:
 | Pull request у `main` | Завжди |
 
 Job `check-jira` шукає тікети за JQL `labels = api-testing AND status = "Ready for QA"`.
+Перед пошуком перевіряється вхід у Jira, а порожній результат підтверджується ще двома запитами.
 Кількість і ключі тікетів записуються в job summary. Якщо тікетів немає, регресія
 пропускається і опублікований HTML-звіт не змінюється. Якщо Jira недоступна або відхиляє
 запит, `check-jira` падає, а регресія виконується лише для pull request і `force_run`.
